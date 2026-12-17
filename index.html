@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit — Interactive Particle Sphere</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width:100%; height:100%; margin:0; overflow:hidden; background:#f7f8fa; }
+  body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif; color:#252a33; }
+  canvas { display:block; width:100%; height:100%; cursor:grab; touch-action:none; }
+  canvas.dragging { cursor:grabbing; }
+  .hint {
+    position:fixed; left:50%; bottom:25px; transform:translateX(-50%);
+    color:rgba(30,35,45,.48); font-size:11px; letter-spacing:.18em;
+    text-transform:uppercase; white-space:nowrap; pointer-events:none;
+    user-select:none;
+  }
+  .status {
+    position:fixed; top:22px; left:25px; color:rgba(30,35,45,.42);
+    font-size:10px; letter-spacing:.2em; text-transform:uppercase;
+    pointer-events:none; user-select:none;
+  }
+  .theme-toggle {
+    position:fixed; top:14px; right:18px; z-index:2;
+    border:1px solid rgba(30,35,45,.18); border-radius:999px;
+    padding:9px 14px; background:rgba(255,255,255,.72);
+    color:#252a33; font:600 10px/1 ui-sans-serif,system-ui,sans-serif;
+    letter-spacing:.12em; text-transform:uppercase; cursor:pointer;
+    backdrop-filter:blur(10px);
+  }
+  .theme-toggle:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
+  body.dark { background:#050609; color:#d8dbe3; }
+  body.dark .status { color:rgba(220,225,238,.42); }
+  body.dark .hint { color:rgba(220,225,238,.48); }
+  body.dark .theme-toggle {
+    background:rgba(18,20,26,.78); color:#e5e7ed;
+    border-color:rgba(220,225,238,.2);
+  }
+  @media (max-width:520px) {
+    .hint { font-size:9px; bottom:18px; letter-spacing:.12em; }
+    .status { top:16px; left:16px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="scene" aria-label="Interactive sphere made of dark three-dimensional particles. Drag to rotate; click to pause or resume automatic motion."></canvas>
+<div class="status" id="status">AUTONOMOUS ORBIT</div>
+<button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark mode">Dark mode</button>
+<div class="hint">Drag to steer · Click to pause / resume</div>
+<script>
+(() => {
+  const canvas = document.getElementById('scene');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const status = document.getElementById('status');
+  let w = 0, h = 0, dpr = 1, points = [];
+  let rotX = -0.28, rotY = 0.15, auto = true, dragging = false;
+  let lastX = 0, lastY = 0, velocityX = 0, velocityY = 0;
+  let pointerMoved = false, downAt = 0;
+  let darkMode = false;
+  const TAU = Math.PI * 2;
+
+  const themeToggle = document.getElementById('themeToggle');
+  if (themeToggle) {
+    themeToggle.addEventListener('click', () => {
+      darkMode = !darkMode;
+      document.body.classList.toggle('dark', darkMode);
+      themeToggle.textContent = darkMode ? 'Light mode' : 'Dark mode';
+      themeToggle.setAttribute('aria-label', darkMode ? 'Switch to light mode' : 'Switch to dark mode');
+    });
+  }
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    w = window.innerWidth; h = window.innerHeight;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    createPoints();
+  }
+
+  function createPoints() {
+    const count = Math.max(850, Math.min(1900, Math.floor(w * h / 480)));
+    points = [];
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < count; i++) {
+      const y = 1 - (i / (count - 1)) * 2;
+      const radius = Math.sqrt(1 - y * y);
+      const theta = golden * i;
+      const jitter = (Math.random() - .5) * .012;
+      points.push({
+        x: Math.cos(theta) * radius * (1 + jitter),
+        y: y * (1 + jitter),
+        z: Math.sin(theta) * radius * (1 + jitter),
+        phase: Math.random() * TAU,
+        drift: .001 + Math.random() * .003,
+        size: .65 + Math.random() * 1.65
+      });
+    }
+  }
+
+  function draw(time) {
+    const t = time * .001;
+    ctx.fillStyle = darkMode ? '#050609' : '#f7f8fa';
+    ctx.fillRect(0, 0, w, h);
+
+    if (auto && !dragging) {
+      rotY += .00125;
+      rotX += Math.sin(t * .22) * .00012;
+    } else if (!dragging) {
+      // Angular momentum carries the sphere after the pointer is released.
+      rotY += velocityX;
+      rotX += velocityY;
+      velocityX *= .985;
+      velocityY *= .985;
+      if (Math.abs(velocityX) < .000008) velocityX = 0;
+      if (Math.abs(velocityY) < .000008) velocityY = 0;
+    }
+
+    const radius = Math.min(w, h) * (w < 600 ? .31 : .35);
+    const cx = w * .5, cy = h * .5;
+    const sx = Math.sin(rotX), cxr = Math.cos(rotX);
+    const sy = Math.sin(rotY), cyr = Math.cos(rotY);
+    const projected = [];
+
+    for (const p of points) {
+      const wobble = 1 + Math.sin(t * .75 + p.phase) * .006;
+      let x = p.x * wobble, y = p.y * wobble, z = p.z * wobble;
+      // Rotate around X, then Y.
+      const y1 = y * cxr - z * sx;
+      const z1 = y * sx + z * cxr;
+      const x2 = x * cyr + z1 * sy;
+      const z2 = -x * sy + z1 * cyr;
+
+      // Slight perspective gives the sphere depth.
+      const perspective = 2.7 / (2.7 - z2 * .72);
+      const px = cx + x2 * radius * perspective;
+      const py = cy + y1 * radius * perspective;
+      const depth = (z2 + 1) * .5;
+      projected.push({ x:px, y:py, z:depth, size:p.size * (.55 + depth * .75), phase:p.phase });
+    }
+
+    projected.sort((a,b) => a.z - b.z);
+    for (const p of projected) {
+      const alpha = .24 + p.z * .70;
+      const shade = darkMode
+        ? Math.round(190 + p.z * 45)
+        : Math.round(8 + p.z * 30);
+      const r = p.size * (w < 600 ? .58 : .62);
+      // Dark graphite beads with a subtle upper-left highlight and lower shadow.
+      const grad = ctx.createRadialGradient(p.x-r*.32, p.y-r*.38, .1, p.x, p.y, r*1.8);
+      grad.addColorStop(0, `rgba(${Math.min(255,shade+28)},${Math.min(255,shade+29)},${Math.min(255,shade+33)},${alpha})`);
+      grad.addColorStop(.42, `rgba(${shade},${Math.min(255,shade+1)},${Math.min(255,shade+4)},${alpha})`);
+      grad.addColorStop(1, `rgba(${darkMode ? 255 : 0},${darkMode ? 255 : 0},${darkMode ? 255 : 0},${alpha})`);
+      ctx.beginPath();
+      ctx.fillStyle = grad;
+      ctx.arc(p.x, p.y, r*1.8, 0, TAU);
+      ctx.fill();
+    }
+
+    requestAnimationFrame(draw);
+  }
+
+  canvas.addEventListener('pointerdown', e => {
+    dragging = true;
+    auto = false;
+    status.textContent = 'INERTIA MODE';
+    pointerMoved = false;
+    downAt = performance.now();
+    lastX = e.clientX; lastY = e.clientY;
+    velocityX = velocityY = 0;
+    canvas.classList.add('dragging');
+    canvas.setPointerCapture(e.pointerId);
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    if (Math.abs(dx) + Math.abs(dy) > 1) pointerMoved = true;
+    rotY += dx * .0048;
+    rotX += dy * .0048;
+    // Convert pointer speed into angular momentum for the release.
+    velocityX = dx * .0009;
+    velocityY = dy * .0009;
+    lastX = e.clientX; lastY = e.clientY;
+  });
+
+  function release() {
+    if (!dragging) return;
+    dragging = false;
+    canvas.classList.remove('dragging');
+    // A short click toggles autonomous motion; dragging steers the sphere.
+    if (!pointerMoved && performance.now() - downAt < 260) {
+      auto = !auto;
+      status.textContent = auto ? 'AUTONOMOUS ORBIT' : 'INERTIA MODE';
+    }
+  }
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  window.addEventListener('resize', resize);
+
+  resize();
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
